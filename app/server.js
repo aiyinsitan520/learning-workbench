@@ -25,7 +25,8 @@ import { createSourceUpdate, prepareSourceRestart } from './lib/source-update.js
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC = join(HERE, 'public');
-export const APP_VERSION = JSON.parse(readFileSync(join(HERE, 'version.json'), 'utf8')).version;
+const APP_RELEASE = JSON.parse(readFileSync(join(HERE, 'version.json'), 'utf8'));
+export const APP_VERSION = APP_RELEASE.version;
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -187,6 +188,15 @@ export function createWorkbenchServer({ dbPath, timeZone = 'Asia/Shanghai', root
         await handleApi(workbench, req, res, url, publicDir, ai, island, updater,
           { storage, live, pickFolder, restart: serviceRestart, updateClients, obsidian, relocate,
             canSettle: () => !writesBlocked });
+        return;
+      }
+      // 桌面连服务器时会把静态路径交给内置服务，版本和说明必须跟着本机页面走。
+      if (req.method === 'GET' && url.pathname === '/release-info.json') {
+        const outcome = updater.status().justUpdated;
+        sendJson(res, 200, {
+          ok: true, version: APP_VERSION, notes: APP_RELEASE.notes?.join('\n') ?? '',
+          installedFrom: outcome?.ok && outcome.to === APP_VERSION ? outcome.from : null,
+        });
         return;
       }
       await serveStatic(req, res, url.pathname, publicDir, projectDir);

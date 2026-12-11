@@ -6,6 +6,16 @@ const esc = (value = '') => String(value).replace(/[&<>"']/g, (c) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const mb = (bytes) => `${(bytes / 1048576).toFixed(bytes >= 10 * 1048576 ? 0 : 1)} MB`;
 const NOTIFIED_KEY = 'workbench.update-notified';
+const RELEASE_SEEN_KEY = 'workbench.release-seen';
+const RELEASE_VERSION = /^\d+\.\d+\.\d+$/;
+
+function isNewer(current, previous) {
+  if (typeof previous !== 'string' || !RELEASE_VERSION.test(previous)) return false;
+  const before = previous.split('.').map(Number);
+  const after = current.split('.').map(Number);
+  const changed = after.findIndex((part, index) => part !== before[index]);
+  return changed >= 0 && after[changed] > before[changed];
+}
 const REFRESH_MS = 15 * 60 * 1000;
 const RECOVERY_MS = 60_000;
 
@@ -108,7 +118,37 @@ export function bindUpdates(button, ctx) {
   let confirmedVersion = null;
   let refreshGeneration = 0;
 
-  const panel = () => document.querySelector('#dialog[open] [data-update-panel]');
+  const dialog = document.querySelector('#dialog');
+  const panel = () => dialog.open ? dialog.querySelector('[data-update-panel]') : null;
+
+  async function showInstalledRelease() {
+    let release;
+    try { release = await ctx.api.get('/release-info.json'); } catch { return; }
+    const { version, notes, installedFrom } = release;
+    if (!RELEASE_VERSION.test(version)) return;
+
+    function present() {
+      const previous = ctx.prefs.get(RELEASE_SEEN_KEY);
+      if (previous && previous !== version && !isNewer(version, previous)) return;
+      if (!(typeof notes === 'string' && notes.trim() && isNewer(version, previous ?? installedFrom))) {
+        if (!previous || previous !== version) ctx.prefs.set(RELEASE_SEEN_KEY, version);
+        return;
+      }
+      if (dialog.open) {
+        dialog.addEventListener('close', present, { once: true });
+        return;
+      }
+      ctx.modal(`<section class="update-panel" data-installed-release>
+        <header class="update-head"><img src="/icon.png" alt=""><div><h2>已更新到 v${esc(version)}</h2></div></header>
+        <section class="update-notes">${releaseNotes(notes)}</section>
+        <div class="update-actions"><button type="button" class="primary" data-release-dismiss>知道了</button></div>
+      </section>`);
+      dialog.querySelector('[data-release-dismiss]').addEventListener('click', ctx.closeDialog);
+      dialog.addEventListener('close', () => ctx.prefs.set(RELEASE_SEEN_KEY, version), { once: true });
+    }
+
+    present();
+  }
 
   function paint() {
     if (!info) return;
@@ -253,5 +293,6 @@ export function bindUpdates(button, ctx) {
   }
   setInterval(refresh, REFRESH_MS);
   void refresh();
+  void showInstalledRelease();
   return { refresh, state: () => info };
 }
