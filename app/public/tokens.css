@@ -30,6 +30,18 @@
   --danger:#a54a3f;
   --danger-soft:#fbecea;
   --info:#5b8fc9;
+  --cat-c1:color-mix(in srgb,var(--danger) 82%,var(--ink));
+  --cat-c2:color-mix(in srgb,var(--accent) 82%,var(--ink));
+  --cat-c3:color-mix(in srgb,var(--warn) 78%,var(--ink));
+  --cat-c4:color-mix(in srgb,var(--muted) 85%,var(--ink));
+  --cat-c5:color-mix(in srgb,var(--info) 82%,var(--ink));
+  --cat-c6:color-mix(in srgb,var(--info) 61%,var(--danger));
+  --cat-c1-soft:color-mix(in srgb,var(--cat-c1) 12%,var(--surface));
+  --cat-c2-soft:color-mix(in srgb,var(--cat-c2) 12%,var(--surface));
+  --cat-c3-soft:color-mix(in srgb,var(--cat-c3) 12%,var(--surface));
+  --cat-c4-soft:color-mix(in srgb,var(--cat-c4) 12%,var(--surface));
+  --cat-c5-soft:color-mix(in srgb,var(--cat-c5) 12%,var(--surface));
+  --cat-c6-soft:color-mix(in srgb,var(--cat-c6) 12%,var(--surface));
   --chart:#6ba184;               /* 条形图、进度条 */
   --island:#192923;              /* 灵动岛、提示条等深色浮层 */
   --island-2:#24392f;

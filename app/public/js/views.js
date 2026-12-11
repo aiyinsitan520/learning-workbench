@@ -1,3 +1,4 @@
+import { renderTaskGroups } from './matrix.js';
 // 各页面的 HTML 渲染。纯函数：拿状态返回字符串，事件由 app.js 统一代理。
 
 import { esc, icon } from './icons.js';
@@ -12,6 +13,7 @@ export const PAGES = {
   activity: '学习统计',
   review: '每日维护',
   harvest: '收获',
+  matrix: '四象限',
   ai: '模型接入', // 不进顶栏，由顶栏右侧的齿轮按钮进入
   storage: '数据', // 不进顶栏：从齿轮页「数据与备份」或桌面菜单「数据位置…」进入
 };
@@ -24,6 +26,7 @@ export const NAV_LABELS = {
   activity: '统计',
   review: '维护',
   harvest: '收获',
+  matrix: '四象限',
 };
 
 // 旧路由兼容：外部链接仍可能带这些名字，统一回到任务正文所在的首页。
@@ -76,24 +79,24 @@ export function renderPending(state, activeTaskId) {
   for (const block of view.scheduled) {
     if (!firstStart.has(block.taskId)) firstStart.set(block.taskId, block.startsAt);
   }
-  return todoTasks(view).map((task) => {
+  return renderTaskGroups(view, todoTasks(view), (task) => {
     const title = esc(task.title);
     const start = firstStart.get(task.id);
     const time = start === undefined ? '' : clockOf(start, view.timeZone);
     return `
-      <div class="task ${activeTaskId === task.id ? 'active' : ''}">
+      <div class="task ${activeTaskId === task.id ? 'active' : ''}" data-category-task="${esc(task.id)}">
         <button class="check" data-complete="${esc(task.id)}" aria-label="完成 ${title}"></button>
         <button class="tasktitle" data-task-note="${esc(task.id)}" data-drag-task="${esc(task.id)}"
-          title="${title} · 按住拖到计划">${title}</button>
+          title="${title} · 拖动可分类或排期">${title}</button>
         ${time ? `<time class="tasktime" title="最早安排时间">${esc(time)}</time>` : ''}
       </div>`;
-  }).join('');
+  });
 }
 
 /** 顶栏分组工具条：一组按钮共用一块滑动选中底板。 */
 export function renderTools() {
   return '<span class="toolbar-pill" aria-hidden="true"></span>' + Object.keys(NAV_LABELS).map((key) => `
-    <button type="button" class="tool" data-page="${key}"${key === 'harvest' ? ' data-tour="harvest"' : ''} aria-pressed="false" title="${PAGES[key]}">${icon(key)}<span>${NAV_LABELS[key]}</span>${key === 'harvest' ? '<i class="tool-dot" data-harvest-dot hidden aria-label="有待复习的收获"></i>' : ''}</button>`).join('');
+    <button type="button" class="tool" data-page="${key}"${key === 'harvest' ? ' data-tour="harvest"' : ''} aria-pressed="false" title="${PAGES[key]}">${icon(key === 'matrix' ? 'home' : key)}<span>${NAV_LABELS[key]}</span>${key === 'harvest' ? '<i class="tool-dot" data-harvest-dot hidden aria-label="有待复习的收获"></i>' : ''}</button>`).join('');
 }
 
 /** 侧栏折叠后的图标轨道：每个待办取标题首字。 */

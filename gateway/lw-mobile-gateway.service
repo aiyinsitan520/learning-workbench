@@ -1,0 +1,20 @@
+[Unit]
+Description=Learning Workbench mobile gateway
+After=network-online.target
+
+[Service]
+Type=simple
+# 把 <your-host> 换成自己的 Tailscale 主机名，或改用 EnvironmentFile=%h/.config/lw-mobile-gateway/env
+Environment=LW_PUBLIC_ORIGIN=https://<your-host>.ts.net
+Environment=LW_UPSTREAM=http://127.0.0.1:17322
+Environment=LW_PORT=17330
+ExecStart=/usr/bin/node %h/.local/share/lw-mobile-gateway/server.mjs
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+StandardOutput=append:%h/.local/state/lw-mobile-gateway.log
+StandardError=inherit
+
+[Install]
+WantedBy=default.target

@@ -5,7 +5,7 @@
 .sidebar-mode button { flex:1; padding:4px 5px; border-radius:var(--radius-xs); color:var(--muted); font-size:12.5px; transition:background-color .2s ease, box-shadow .2s ease, color .2s ease; }
 .sidebar-mode button[aria-pressed="true"] { background:var(--surface); box-shadow:var(--shadow-btn); color:var(--accent-ink); }
 .planner-panel { display:flex; flex-direction:column; min-height:0; min-width:0; }
-.left #pending { flex:0 1 auto; max-height:min(180px, 24vh); margin-bottom:6px; }
+.left #pending { flex:0 1 auto; max-height:min(350px, 39vh); margin-bottom:6px; scrollbar-width:thin; }
 .left #pending:empty { margin-bottom:0; }
 .planner-toolbar { display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:4px; }
 #plannerDate { font:11.5px var(--small-text); color:var(--muted); }

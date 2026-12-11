@@ -4,6 +4,10 @@
 import { api, ApiError, newId } from './api.js';
 import { $, learnZone, localToday, notify, modal, closeDialog, prefs, prefersReducedMotion } from './dom.js';
 import { hydrateIcons } from './icons.js';
+import {
+  bindCategoryManager, categoryId, categoryTaskForm, createTaskMover, renderMatrix,
+  setCategoryFold, UNCATEGORIZED,
+} from './matrix.js';
 import { bindPlanner, DEFAULT_PLAN_SECONDS } from './planner.js';
 import { bindTaskNotes } from './task-notes.js';
 import { bindToolbar } from './nav.js';
@@ -161,6 +165,31 @@ function drawMain(editorTask) {
     return;
   }
   taskNotes.leave();
+  if (state.page === 'matrix') {
+    const host = $('#mainContent');
+    const body = renderMatrix(state.view, todoTasks(state.view));
+    if (!host.querySelector('#matrixPage')) {
+      host.innerHTML = `<section id="matrixPage"><div class="topline"><h1>四象限</h1>
+        <button type="button" class="light" data-manage-categories>管理分类</button></div><div id="matrixBody"></div></section>`;
+    }
+    const content = $('#matrixBody');
+    if (content.matrixMarkup !== body) {
+      const old = [...content.querySelectorAll('[data-drag-scroll]')];
+      const scroll = old.map(el => [el.scrollTop, el.scrollLeft]);
+      const focused = document.activeElement;
+      const focusedTask = content.contains(focused) && focused.closest('[data-category-task]')?.dataset.categoryTask;
+      const focusAction = focused?.hasAttribute('data-complete') ? 'data-complete' : 'data-task-note';
+      content.innerHTML = body;
+      content.matrixMarkup = body;
+      content.querySelectorAll('[data-drag-scroll]').forEach((el, index) => {
+        if (scroll[index]) [el.scrollTop, el.scrollLeft] = scroll[index];
+      });
+      if (focusedTask) {
+        content.querySelector(`[${focusAction}="${CSS.escape(focusedTask)}"]`)?.focus({ preventScroll: true });
+      }
+    }
+    return;
+  }
   // 每日维护看板与模型接入页自己管理内容和刷新，只在进入时调用一次
   if (state.page === 'review') {
     showBoard($('#mainContent'), moduleCtx);
@@ -207,9 +236,14 @@ function draw() {
   pipTimer.update();
 
   if (scroll != null) {
-    // DOM 已换完，同步恢复一次，再等一帧兜住图片撑高
+    // DOM 已换完，同步恢复一次，再等一帧兜住图片撑高。
+    // 用户在这期间可能已经滚到目标卡片，不能把视口拉回旧位置。
     window.scrollTo(0, scroll);
-    requestAnimationFrame(() => window.scrollTo(0, scroll));
+    const appliedY = window.scrollY;
+    const page = state.page;
+    requestAnimationFrame(() => {
+      if (state.page === page && window.scrollY === appliedY) window.scrollTo(0, scroll);
+    });
   }
 }
 
@@ -267,7 +301,7 @@ function checkDayRollover() {
 let pageBuild = null;
 let buildCheckedAt = 0;
 // 右键菜单开着时也先别重绘：菜单指向的卡片会被换掉（T-W7）；引导进行中也不重绘，免得高亮的元素被换掉（T-W9）
-const refreshBlocked = () => $('#dialog')?.open || document.querySelector('.planner-dragging') || state.busy
+const refreshBlocked = () => $('#dialog')?.open || document.querySelector('.planner-dragging, .category-dragging') || state.busy
   || isContextMenuOpen() || isTourActive();
 
 async function checkBuild(force = false) {
@@ -582,8 +616,9 @@ document.addEventListener('keydown', (event) => {
       if (at != null) { event.preventDefault(); pasteBlock(at); return; }
     }
   }
-  if (inField || event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) return;
+  if (inField || event.metaKey || event.ctrlKey || event.defaultPrevented) return;
   if (document.querySelector('dialog[open], [aria-modal="true"]:not([hidden])')) return;
+  if (handleMatrixKey(event) || event.altKey) return;
 
   if (PAGE_KEYS[event.key]) {
     event.preventDefault();
@@ -625,6 +660,8 @@ const toolbar = bindToolbar();
 const taskNotes = bindTaskNotes($('#mainContent'), renameTask);
 const planner = bindPlanner({
   onCreate: (startsAt) => dialogs.plannerBlockDialog(startsAt),
+  onCategoryDrop: (id, target) => moveCategoryTask(id, target),
+  onCategoryExpand: (group) => foldCategory(group, false),
   onChange: (block, startsAt, plannedSeconds) => saveBlock(
     { id: block.id, taskId: block.taskId, startsAt, plannedSeconds },
     startsAt === block.startsAt ? '已更新时长' : '已改期',
@@ -633,6 +670,16 @@ const planner = bindPlanner({
     { id: newId('block'), taskId, startsAt, plannedSeconds }, '已排入日计划',
   ),
   onFull: () => notify('06:00–24:00 已没有 15 分钟以上的空档', 'bad'),
+});
+const moveCategoryTask = createTaskMover({
+  getView: () => state.view,
+  available: () => !state.busy,
+  renderPending: (pending) => { state.view = { ...state.view, pending }; draw(); },
+  command: async (cmd) => {
+    state.busy = true;
+    try { await api.command(cmd); } finally { state.busy = false; }
+  },
+  refresh: reload,
 });
 const dialogs = createDialogs({ state, findTask, renameTask, saveBlock, createTaskBlock, planner });
 const focusChrome = bindFocusChrome({ state, commands, taskName });
@@ -761,17 +808,105 @@ registerContextMenu('#plannerGrid .planner-block', (target) => {
   ];
 });
 
-registerContextMenu('#pending .task', (target) => {
+registerContextMenu('[data-category-task]', (target) => {
   const task = findTask(target.querySelector('[data-task-note]')?.dataset.taskNote);
   if (!task) return null;
   return [
     { label: '排进下一个空档', icon: '⇣',
       run: () => placeNext({ id: newId('block'), taskId: task.id }, DEFAULT_PLAN_SECONDS, undefined, '已排进') },
+    { label: '移到分类', icon: '→', children: [...(state.view.categories ?? []), UNCATEGORIZED].map(category => ({
+      label: category.name, icon: category.id === task.categoryId ? '✓' : '',
+      disabled: category.id === task.categoryId,
+      run: () => moveCategoryTask(task.id, { categoryId: category.id, beforeTaskId: null }),
+    })) },
     { label: '打开正文', icon: '¶', run: () => openTaskEditor(task.id) },
     { label: '标记完成', icon: '✓', run: () => commands.complete(task.id) },
     { label: '编辑…', icon: '✎', run: () => dialogs.taskDialog(task.id) },
   ];
 });
+
+function foldCategory(group, closed) {
+  const control = group.querySelector('[data-category-fold]');
+  if (!control) return;
+  control.setAttribute('aria-expanded', String(!closed));
+  group.querySelector('[data-category-items]').hidden = closed;
+  setCategoryFold(group.dataset.categoryDrop, closed);
+}
+
+document.addEventListener('click', (event) => {
+  if (!state.view) return;
+  const manage = event.target.closest('[data-manage-categories]');
+  if (manage) {
+    modal('<div id="categoryManager" class="category-manager"></div>', { dismissBackdrop: () => true });
+    bindCategoryManager($('#categoryManager'), {
+      getCategories: () => state.view.categories ?? [],
+      newId: () => newId('category'),
+      save: async (cmd) => { await api.command(cmd); await reload(); },
+    });
+    return;
+  }
+  const fold = event.target.closest('[data-category-fold]');
+  if (fold) {
+    foldCategory(fold.closest('[data-category-drop]'), fold.getAttribute('aria-expanded') === 'true');
+    return;
+  }
+  const add = event.target.closest('[data-category-add]');
+  if (add) {
+    const group = add.closest('[data-category-drop]');
+    const id = categoryId(add.dataset.categoryAdd);
+    const category = (state.view.categories ?? []).find(item => item.id === id) ?? UNCATEGORIZED;
+    if (!group.querySelector('form')) group.querySelector('.category-head').insertAdjacentHTML('afterend', categoryTaskForm(category, true));
+    group.querySelector('input').focus();
+    return;
+  }
+  const row = event.target.closest('[data-category-task]');
+  if (row && !event.target.closest('button, a, input')) openTaskEditor(row.dataset.categoryTask);
+});
+
+document.addEventListener('submit', async (event) => {
+  const form = event.target.closest('[data-category-create-task]');
+  if (!form) return;
+  event.preventDefault();
+  const input = form.elements.title;
+  const title = input.value.trim();
+  if (!title || state.busy) return;
+  const id = categoryId(form.dataset.categoryCreateTask);
+  if (form.taskDraft?.title !== title) form.taskDraft = { id: newId('task'), title };
+  const saved = await run(() => api.command({ type: 'createTask', ...form.taskDraft, categoryId: id }), { success: '已加入待办' });
+  if (!saved) return;
+  form.taskDraft = null;
+  input.value = '';
+  if (state.page === 'matrix') {
+    [...document.querySelectorAll('#matrixBody [data-category-create-task]')]
+      .find(item => item.dataset.categoryCreateTask === (id ?? ''))?.elements.title.focus({ preventScroll: true });
+  }
+});
+
+function handleMatrixKey(event) {
+  const row = event.target.closest?.('#matrixPage [data-category-task]');
+  if (!row || event.ctrlKey || event.metaKey || event.shiftKey || isContextMenuOpen()) return;
+  const task = findTask(row.dataset.categoryTask);
+  if (!task) return;
+  let target;
+  if (!event.altKey && /^[0-4]$/.test(event.key)) {
+    const category = (state.view.categories ?? []).find(item => item.quadrant === Number(event.key));
+    if (event.key !== '0' && !category) { event.preventDefault(); return true; }
+    target = { categoryId: category?.id ?? null, beforeTaskId: null };
+  } else if (event.altKey && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
+    const siblings = todoTasks(state.view).filter(item => item.categoryId === task.categoryId);
+    const index = siblings.findIndex(item => item.id === task.id);
+    if (event.key === 'ArrowUp' ? index < 1 : index >= siblings.length - 1) return;
+    target = { categoryId: task.categoryId, beforeTaskId: siblings[index + (event.key === 'ArrowUp' ? -1 : 2)]?.id ?? null };
+  }
+  if (!target) return;
+  event.preventDefault();
+  void moveCategoryTask(task.id, target).then((changed) => {
+    if (changed && state.page === 'matrix') {
+      $('#matrixPage').querySelector(`[data-task-note="${CSS.escape(task.id)}"]`)?.focus({ preventScroll: true });
+    }
+  });
+  return true;
+}
 
 hydrateIcons();
 if (prefs.get(FOLD_KEY) === '1') setFold(true);

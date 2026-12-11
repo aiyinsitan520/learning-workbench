@@ -39,6 +39,8 @@ async function rightClick(selector, { fx = 0.5, fy = 0.5 } = {}) {
     const el = ${q(selector)};
     if (!el) return null;
     el.scrollIntoView({ block: 'center' });
+    // 分组后的待办可能在滚动区域外，等滚动事件送达后再打开右键菜单。
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const r = el.getBoundingClientRect();
     return [r.left + r.width * ${fx}, r.top + r.height * ${fy}];
   `);
@@ -219,7 +221,7 @@ test('左栏待办：排进下一个空档、编辑', async () => {
   await page.click('[data-sidebar-view="tasks"]');
   await page.waitFor('!document.querySelector("#pending").hidden');
   await rightClick('#pending [data-task-note="todo-1"]');
-  assert.deepEqual(await labels(), ['排进下一个空档', '打开正文', '标记完成', '编辑…']);
+  assert.deepEqual(await labels(), ['排进下一个空档', '移到分类', '打开正文', '标记完成', '编辑…']);
   await chooseItem('排进下一个空档');
   await waitBlocks('todo-1', `.some((b) => b.startsAt === ${at(8)} && b.plannedSeconds === 1800)`);
   await rightClick('#pending [data-task-note="todo-1"]');

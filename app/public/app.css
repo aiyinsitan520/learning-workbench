@@ -529,3 +529,7 @@ dialog:has(.update-panel){max-width:520px}
 .update-auto input{margin-top:3px}
 .update-auto small{grid-column:2;color:var(--faint);font-size:11.5px}
 .update-foot{margin:0;font-size:11.5px;line-height:1.6;color:var(--faint)}
+
+.compact #categoryGear { display:none; }
+#categoryGear { flex:none; }
+#categoryGear .ico { width:15px; height:15px; }

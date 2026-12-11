@@ -1,3 +1,4 @@
+import { beginCategoryDrag } from './matrix.js';
 import { esc } from './icons.js';
 import { clockOf } from './views.js';
 import { localToday } from './dom.js';
@@ -105,7 +106,7 @@ function renderAxis(view, start, end, hourHeight) {
     </div><time class="planner-end">00:00</time>`;
 }
 
-export function bindPlanner({ onCreate, onChange, onDrop, onFull }) {
+export function bindPlanner({ onCreate, onChange, onDrop, onFull, onCategoryDrop, onCategoryExpand }) {
   const grid = document.querySelector('#plannerGrid');
   const sidebar = grid.closest('.left');
   const pending = document.querySelector('#pending');
@@ -121,6 +122,7 @@ export function bindPlanner({ onCreate, onChange, onDrop, onFull }) {
   let positionDay;
   let drag;
   let suppressClick = false;
+  let suppressCategoryClick = false;
   // 密度切换器：加进日计划标题区（index.html 的 .planner-toolbar）
   const scaleSwitch = document.createElement('div');
   scaleSwitch.innerHTML = renderScaleSwitch(hourHeight);
@@ -321,28 +323,20 @@ export function bindPlanner({ onCreate, onChange, onDrop, onFull }) {
 
   sidebar.addEventListener('pointerdown', (event) => {
     if (!drag) suppressClick = false;
-    const source = event.target.closest('[data-resize-plan], [data-resize-plan-start], .planner-task, [data-drag-task]');
+    const source = event.target.closest('[data-resize-plan], [data-resize-plan-start], .planner-task');
     if (!source || event.button !== 0 || !view || drag) return;
     const edge = source.dataset.resizePlan ? 'end' : source.dataset.resizePlanStart ? 'start' : '';
     const block = blockFor(source.dataset.resizePlan ?? source.dataset.resizePlanStart ?? source.dataset.block);
-    const task = block?.task ?? view.pending.find((item) => item.id === source.dataset.dragTask);
-    if (!task) return;
-    const card = block ? source.parentElement : document.createElement('div');
-    if (!block) {
-      card.className = 'planner-block planner-preview';
-      card.textContent = task.title;
-      card.hidden = true;
-      grid.querySelector('.planner-layer').append(card);
-    }
+    if (!block) return;
+    const card = source.parentElement;
     drag = {
-      source, block, task, card, edge, resize: Boolean(edge), day: view.day, pointerId: event.pointerId,
+      source, block, task: block.task, card, edge, resize: Boolean(edge), day: view.day, pointerId: event.pointerId,
       x: event.clientX, y: event.clientY, initialX: event.clientX, initialY: event.clientY,
       scroll: grid.scrollTop,
       // 贴近午夜的短块会向上扩大；移动仍从真实的可见开始刻度算指针偏移。
-      grab: block ? event.clientY - grid.querySelector('.planner-layer').getBoundingClientRect().top
-        - toPixels(Math.max(block.startsAt, start) - start) : 0,
-      before: card.getAttribute('style'), seconds: block?.plannedSeconds ?? DEFAULT_PLAN_SECONDS,
-      startsAt: block?.startsAt,
+      grab: event.clientY - grid.querySelector('.planner-layer').getBoundingClientRect().top
+        - toPixels(Math.max(block.startsAt, start) - start),
+      before: card.getAttribute('style'), seconds: block.plannedSeconds, startsAt: block.startsAt,
     };
     source.setPointerCapture(event.pointerId);
   });
@@ -354,7 +348,26 @@ export function bindPlanner({ onCreate, onChange, onDrop, onFull }) {
    * 监听挂在 document 上：起点在右栏、落点在左栏时间轴，跨栏拖动不经过 sidebar。
    */
   document.addEventListener('pointerdown', (event) => {
-    if (event.button !== 0 || !view || drag) return;
+    if (event.button !== 0 || !event.isPrimary || !view || drag) return;
+    suppressCategoryClick = false;
+    const row = event.target.closest('[data-category-task]');
+    if (row && !event.target.closest('input, select, textarea, a')) {
+      const task = view.pending.find(item => item.id === row.dataset.categoryTask);
+      if (!task) return;
+      const source = event.target.closest('button') ?? row;
+      const card = document.createElement('div');
+      card.className = 'planner-block planner-preview';
+      card.textContent = task.title;
+      card.hidden = true;
+      grid.querySelector('.planner-layer').append(card);
+      drag = {
+        source, row, task, card, category: true, day: view.day, pointerId: event.pointerId,
+        x: event.clientX, y: event.clientY, initialX: event.clientX, initialY: event.clientY,
+        grab: 0, seconds: DEFAULT_PLAN_SECONDS,
+      };
+      source.setPointerCapture(event.pointerId);
+      return;
+    }
     const grip = event.target.closest?.('[data-drag-project], [data-drag-project-task]');
     // 整卡起拖：卡片里的按钮、链接、输入框、菜单不参与，免得点「开始专注」也拖起来。
     // 触屏不整卡起拖 —— 会和右栏滚动抢手势，仍只认拖动柄。
@@ -431,6 +444,10 @@ export function bindPlanner({ onCreate, onChange, onDrop, onFull }) {
     drag.startsAt = inside && required <= room
       ? Math.max(start, Math.min(end - required, start + snap(toSeconds(y - layer.top - grab))))
       : undefined;
+    if (drag.category) {
+      drag.feedback ??= beginCategoryDrag(drag.row, drag.initialX, drag.initialY, { onExpand: onCategoryExpand });
+      drag.feedback.update(x, y, drag.startsAt !== undefined);
+    }
     if (drag.float) {
       // 还没进时间轴时只显示跟着指针的小卡片；进了时间轴就换成轴上的预览块
       drag.float.hidden = drag.startsAt !== undefined;
@@ -463,7 +480,11 @@ export function bindPlanner({ onCreate, onChange, onDrop, onFull }) {
     drag.frame = 0;
     const rect = grid.getBoundingClientRect();
     if (drag.x < rect.left || drag.x >= rect.right || drag.y < rect.top || drag.y >= rect.bottom) return;
-    const step = drag.y < rect.top + 24 ? -6 : drag.y >= rect.bottom - 24 ? 6 : 0;
+    const edge = drag.category ? 48 : 24;
+    const distance = Math.min(drag.y - rect.top, rect.bottom - drag.y);
+    const step = distance >= edge ? 0 : drag.category
+      ? (drag.y - rect.top < rect.bottom - drag.y ? -1 : 1) * (1 + 17 * (1 - distance / edge) ** 2)
+      : drag.y < rect.top + edge ? -6 : 6;
     if (!step) return;
     const before = grid.scrollTop;
     grid.scrollTop += step;
@@ -484,8 +505,15 @@ export function bindPlanner({ onCreate, onChange, onDrop, onFull }) {
     event.stopImmediatePropagation();
   }, true);
 
+  document.addEventListener('click', (event) => {
+    if (!suppressCategoryClick || !event.detail) return;
+    suppressCategoryClick = false;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true);
+
   sidebar.addEventListener('pointermove', (event) => {
-    if (drag?.pointerId !== event.pointerId) return;
+    if (drag?.pointerId !== event.pointerId || drag.category || drag.external) return;
     drag.x = event.clientX;
     drag.y = event.clientY;
     drag.moved ||= Math.hypot(drag.x - drag.initialX, drag.y - drag.initialY) >= dragThreshold();
@@ -495,10 +523,10 @@ export function bindPlanner({ onCreate, onChange, onDrop, onFull }) {
   });
   // 跨栏拖动（右栏项目 → 左栏时间轴）：指针捕获在右栏的拖动柄上，事件不经过 sidebar，所以在 document 上接。
   document.addEventListener('pointermove', (event) => {
-    if (!drag?.external || drag.pointerId !== event.pointerId) return;
+    if ((!drag?.external && !drag?.category) || drag.pointerId !== event.pointerId) return;
     drag.x = event.clientX;
     drag.y = event.clientY;
-    drag.moved ||= Math.hypot(drag.x - drag.initialX, drag.y - drag.initialY) >= dragThreshold();
+    drag.moved ||= Math.hypot(drag.x - drag.initialX, drag.y - drag.initialY) >= (drag.category ? 4 : dragThreshold());
     if (!drag.moved) return;
     preview();
     if (!drag.frame) drag.frame = requestAnimationFrame(scrollWhileDragging);
@@ -509,6 +537,7 @@ export function bindPlanner({ onCreate, onChange, onDrop, onFull }) {
     const stopped = drag;
     drag = null;
     if (stopped.frame) cancelAnimationFrame(stopped.frame);
+    stopped.feedback?.finish(keep);
     stopped.float?.remove();
     stopped.ownCard?.classList.remove('proj-dragging');
     if (keep) stopped.card.classList.remove('planner-dragging');
@@ -519,7 +548,8 @@ export function bindPlanner({ onCreate, onChange, onDrop, onFull }) {
     }
     showDate();
     // 只有左栏内的拖动才需要在左栏吞掉紧随其后的 click；右栏起拖时点击落在右栏，别让左栏下一次点击被吃掉。
-    suppressClick = stopped.external ? false : stopped.moved;
+    if (stopped.category) suppressCategoryClick = stopped.moved;
+    suppressClick = !stopped.external && !stopped.category && stopped.moved;
     return stopped;
   }
   const stop = (event) => {
@@ -530,6 +560,7 @@ export function bindPlanner({ onCreate, onChange, onDrop, onFull }) {
       preview();
     }
     const { block, edge, task, seconds, startsAt, moved } = drag;
+    const categoryTarget = drag.feedback?.target();
     let save = null;
     if (event.type === 'pointerup' && moved) {
       if (edge === 'end') {
@@ -541,6 +572,11 @@ export function bindPlanner({ onCreate, onChange, onDrop, onFull }) {
         else if (startsAt !== block.startsAt) save = () => onChange(block, startsAt, seconds);
       }
     }
+    if (!save && drag.category && event.type === 'pointerup' && moved && categoryTarget) {
+      finishDrag(true).card.remove();
+      void onCategoryDrop(task.id, categoryTarget);
+      return;
+    }
     const stopped = finishDrag(Boolean(save));
     if (!save) return;
     void Promise.resolve(save()).finally(() => {
@@ -551,9 +587,11 @@ export function bindPlanner({ onCreate, onChange, onDrop, onFull }) {
       if (view) render(view);
     });
   };
-  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) sidebar.addEventListener(type, stop);
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) sidebar.addEventListener(type, (event) => {
+    if (!drag?.category && !drag?.external) stop(event);
+  });
   // 右栏起拖时指针捕获在右栏的拖动柄上，pointerup 不经过 sidebar，所以同一套收尾在 document 上再挂一份（只认 external）。
-  const stopExternal = (event) => { if (drag?.external) stop(event); };
+  const stopExternal = (event) => { if (drag?.external || drag?.category) stop(event); };
   for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) document.addEventListener(type, stopExternal);
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') finishDrag();

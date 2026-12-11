@@ -1,4 +1,5 @@
--- Learning Space v1. Run on a new application-owned SQLite database.
+-- Learning Space v1 bootstrap schema. The application applies migrations 002–007 after this file.
+-- Migration 007 adds task_categories, tasks.category_id, and tasks.sort_order.
 PRAGMA foreign_keys = ON;
 BEGIN IMMEDIATE;
 

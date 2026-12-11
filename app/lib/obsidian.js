@@ -168,14 +168,20 @@ function snapshot(wb) {
   wb.db.exec('BEGIN');
   try {
     return {
-      tasks: read('SELECT t.*, n.body FROM tasks t LEFT JOIN task_notes n ON n.task_id = t.id ORDER BY t.id'),
-      history: read("SELECT task_id, day, updated_at FROM task_note_days ORDER BY day, task_id"),
+      tasks: read('SELECT t.id, t.title, t.course, t.estimated_seconds, t.created_at, t.completed_at, t.project_id, n.body'
+        + ' FROM tasks t LEFT JOIN task_notes n ON n.task_id = t.id WHERE t.deleted_at IS NULL ORDER BY t.id'),
+      history: read('SELECT d.task_id, d.day, d.updated_at FROM task_note_days d JOIN tasks t ON t.id = d.task_id'
+        + ' WHERE t.deleted_at IS NULL ORDER BY d.day, d.task_id'),
       projects: read('SELECT * FROM projects ORDER BY id'),
       logs: read('SELECT * FROM project_logs ORDER BY day, project_id'),
       harvests: read('SELECT * FROM harvests ORDER BY id'),
-      blocks: read('SELECT b.*, t.title, t.project_id FROM schedule_blocks b JOIN tasks t ON b.task_id = t.id ORDER BY starts_at, b.id'),
-      focus: read('SELECT f.*, t.title, t.project_id FROM focus_sessions f LEFT JOIN tasks t ON f.task_id = t.id ORDER BY started_at, f.id'),
-      hands: read('SELECT d.study_date, d.title AS day_title, b.* FROM day_notes d LEFT JOIN note_blocks b ON b.note_id = d.id ORDER BY d.study_date, b.position'),
+      blocks: read('SELECT b.*, t.title, t.project_id FROM schedule_blocks b JOIN tasks t ON b.task_id = t.id'
+        + ' WHERE t.deleted_at IS NULL ORDER BY b.starts_at, b.id'),
+      focus: read('SELECT f.*, t.title, t.project_id FROM focus_sessions f LEFT JOIN tasks t ON f.task_id = t.id'
+        + ' WHERE t.deleted_at IS NULL ORDER BY f.started_at, f.id'),
+      hands: read('SELECT d.study_date, d.title AS day_title, b.* FROM day_notes d LEFT JOIN note_blocks b ON b.note_id = d.id'
+        + ' AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = b.task_id AND t.deleted_at IS NOT NULL)'
+        + ' ORDER BY d.study_date, b.position'),
       reviews: read('SELECT * FROM daily_reviews ORDER BY day'),
     };
   } finally {

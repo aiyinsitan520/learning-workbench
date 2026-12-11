@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="学习工作台">
+<title>学习工作台</title>
+<link rel="icon" type="image/png" href="/icon.png">
+<link rel="apple-touch-icon" href="/icon.png">
+<script>/* 首屏前套用皮肤和字号，避免闪一下；皮肤键名与电脑版 js/skins.js 一致 */
+var s = 'candy', f = 'm'; try { s = localStorage.getItem('workbench.skin-choice') || s; f = localStorage.getItem('lw-m.font') || f; } catch (e) {}
+if (s !== 'mint') document.documentElement.dataset.skin = s;
+document.documentElement.dataset.font = f;</script>
+<link rel="stylesheet" href="/tokens.css">
+<link rel="stylesheet" href="/skins.css">
+<link rel="stylesheet" href="/matrix.css">
+<link rel="stylesheet" href="/m.css">
+<script src="/vendor/canvas-confetti.js" defer></script>
+<script type="module" src="/m.js"></script>
+</head>
+<body>
+<div class="app" id="app">
+  <header class="top">
+    <nav class="tabs" id="tabs" aria-label="页面"></nav>
+    <button class="icon-btn" id="setBtn" aria-label="设置">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="10" cy="17" r="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+    </button>
+  </header>
+  <main class="pager" id="pager"><div class="track" id="track"><p class="loading">正在读取你的计划…</p></div></main>
+  <footer class="dock">
+    <button class="pill" id="todoBtn">待办 <b id="todoCount">0</b></button>
+    <span class="sync" id="sync"></span>
+    <button class="fab" id="addBtn" aria-label="新建">+</button>
+  </footer>
+</div>
+
+<section class="detail" id="detail" aria-hidden="true">
+  <div class="d-top">
+    <span class="back">向右滑返回</span>
+    <button class="d-edit" id="editBtn">编辑</button>
+  </div>
+  <div class="d-body" id="dBody"></div>
+  <div class="d-dock"><button class="btn-pri" id="dDone">完成</button></div>
+</section>
+
+<div class="scrim" id="scrim"></div>
+<div class="sheet" id="sheet" role="dialog" aria-modal="true"></div>
+<div class="toast" id="toast" role="status"><span id="toastMsg"></span><button id="toastUndo">撤销</button></div>
+<div class="cheer" id="cheer" aria-live="polite"></div>
+</body>
+</html>

@@ -15,7 +15,12 @@ export const SCHEMA_PATH = join(HERE, '..', '..', 'architecture', 'schema.sql');
 export const MIGRATIONS_DIR = join(HERE, '..', '..', 'architecture', 'migrations');
 
 // v1 = schema.sql；之后每一版是 migrations/00N_*.sql，文件自己写 PRAGMA user_version = N。
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 7;
+const CATEGORY_LIMIT = 8;
+const SORT_STEP = 1024;
+const TASK_SORT = 'sort_order IS NULL, sort_order, created_at, id';
+export const DEFAULT_TASK_CATEGORIES = ['重要且紧急', '重要不紧急', '紧急不重要', '不重要不紧急']
+  .map((name, position) => ({ id: `q${position + 1}`, name, color: `c${position + 1}`, position, quadrant: position + 1 }));
 const HARVEST_REVIEW_INTERVALS = [1, 2, 4, 7, 15, 30, 60];
 // 与附件读取接口使用相同的 ID 格式。
 const HARVEST_IMAGE_ID = /^[0-9a-f]{64}\.(png|jpg|webp|gif)$/;
@@ -33,6 +38,8 @@ export class WorkbenchError extends Error {
 const invalid = (m) => new WorkbenchError('invalid', m);
 const missing = (m) => new WorkbenchError('missing', m);
 const conflict = (m) => new WorkbenchError('conflict', m);
+const notFound = (m) => new WorkbenchError('not_found', m);
+const categoryLimit = () => new WorkbenchError('category_limit', '分类已满 8 个，请先删除一个分类');
 
 // ------------------------------------------------------------------ 打开
 
@@ -163,7 +170,7 @@ class Workbench {
 
   readTaskNote(taskId) {
     requireId(taskId, '任务 id');
-    if (!this.#one('SELECT 1 FROM tasks WHERE id = ?', taskId)) throw missing('任务不存在');
+    if (!this.#one('SELECT 1 FROM tasks WHERE id = ? AND deleted_at IS NULL', taskId)) throw missing('任务不存在');
     return this.#one('SELECT body, revision FROM task_notes WHERE task_id = ?', taskId)
       ?? { body: '', revision: 0 };
   }
@@ -195,20 +202,20 @@ class Workbench {
     if (!isValidDate(day)) throw invalid(`日期格式应为 YYYY-MM-DD：${day}`);
     const { start, end } = dayRange(day, timeZone);
     const pending = this.#all(
-      'SELECT id, title, course, estimated_seconds, completed_at, project_id FROM tasks'
-        + ' WHERE completed_at IS NULL ORDER BY created_at, id',
+      'SELECT id, title, course, estimated_seconds, completed_at, project_id, category_id, sort_order FROM tasks'
+        + ' WHERE deleted_at IS NULL AND completed_at IS NULL ORDER BY ' + TASK_SORT,
     ).map(mapTask);
     const completedOnDay = this.#all(
-      'SELECT id, title, course, estimated_seconds, completed_at, project_id FROM tasks'
-        + ' WHERE completed_at >= ? AND completed_at < ? ORDER BY completed_at DESC, id',
+      'SELECT id, title, course, estimated_seconds, completed_at, project_id, category_id, sort_order FROM tasks'
+        + ' WHERE deleted_at IS NULL AND completed_at >= ? AND completed_at < ? ORDER BY completed_at DESC, id',
       start,
       end,
     ).map(mapTask);
     const scheduled = this.#all(
       'SELECT b.id AS block_id, b.task_id, b.starts_at, b.planned_seconds,'
-        + ' t.id, t.title, t.course, t.estimated_seconds, t.completed_at, t.project_id'
+        + ' t.id, t.title, t.course, t.estimated_seconds, t.completed_at, t.project_id, t.category_id, t.sort_order'
         + ' FROM schedule_blocks b JOIN tasks t ON t.id = b.task_id'
-        + ' WHERE b.starts_at >= ? AND b.starts_at < ?'
+        + ' WHERE t.deleted_at IS NULL AND b.starts_at >= ? AND b.starts_at < ?'
         + ' ORDER BY b.starts_at, b.id',
       start,
       end,
@@ -220,12 +227,17 @@ class Workbench {
       task: mapTask(row),
     }));
     const note = this.readDayNote(day);
+    // 已开始的专注仍可结束，视图隐藏已删除任务的关联，数据库保留原任务 id。
     const openRow = this.#one(
-      "SELECT * FROM focus_sessions WHERE state IN ('running','paused') ORDER BY started_at DESC LIMIT 1",
+      `SELECT f.id, CASE WHEN t.deleted_at IS NULL THEN f.task_id END AS task_id,
+        f.state, f.planned_seconds, f.elapsed_seconds, f.started_at, f.state_changed_at, f.revision
+        FROM focus_sessions f LEFT JOIN tasks t ON t.id = f.task_id
+        WHERE f.state IN ('running','paused') ORDER BY f.started_at DESC LIMIT 1`,
     );
     const summary = this.#one(
       'SELECT COUNT(*) AS sessions, COALESCE(SUM(elapsed_seconds), 0) AS seconds'
-        + ' FROM focus_sessions WHERE state = \'finished\' AND started_at >= ? AND started_at < ?',
+        + ' FROM focus_sessions f LEFT JOIN tasks t ON t.id = f.task_id'
+        + " WHERE t.deleted_at IS NULL AND f.state = 'finished' AND f.started_at >= ? AND f.started_at < ?",
       start,
       end,
     );
@@ -234,6 +246,7 @@ class Workbench {
       timeZone,
       range: { start, end },
       pending,
+      categories: this.#all('SELECT id, name, color, position, quadrant FROM task_categories ORDER BY position, id'),
       completedOnDay,
       scheduled,
       note,
@@ -264,7 +277,7 @@ class Workbench {
       WITH task_counts AS (
         SELECT t.project_id, COUNT(*) AS n, COUNT(t.completed_at) AS done
         FROM tasks t JOIN projects p ON p.id = t.project_id
-        WHERE t.id <> p.main_task_id GROUP BY t.project_id
+        WHERE t.deleted_at IS NULL AND t.id <> p.main_task_id GROUP BY t.project_id
       ), cards AS (SELECT project_id, COUNT(*) AS n FROM harvests GROUP BY project_id)
       SELECT p.*, COALESCE(t.n,0) AS taskCount, COALESCE(t.done,0) AS doneTaskCount,
         COALESCE(h.n,0) AS harvestCount
@@ -276,13 +289,13 @@ class Workbench {
 
     const totals = new Map(this.#all(`
       SELECT t.project_id, SUM(f.elapsed_seconds) AS seconds FROM focus_sessions f JOIN tasks t ON t.id=f.task_id
-      WHERE f.state='finished' AND f.started_at < ? AND t.project_id IS NOT NULL GROUP BY t.project_id`,
+      WHERE t.deleted_at IS NULL AND f.state='finished' AND f.started_at < ? AND t.project_id IS NOT NULL GROUP BY t.project_id`,
     first.start).map(r => [r.project_id, r.seconds]));
     const focus = Map.groupBy(this.#all(`
       WITH days AS MATERIALIZED (SELECT value->>'day' AS day, value->>'start' AS start, value->>'end' AS end FROM json_each(?))
       SELECT days.day, t.project_id, SUM(f.elapsed_seconds) AS seconds
       FROM focus_sessions f JOIN tasks t ON t.id=f.task_id JOIN days ON f.started_at >= days.start AND f.started_at < days.end
-      WHERE f.state='finished' AND f.started_at >= ? AND f.started_at < ? AND t.project_id IS NOT NULL
+      WHERE t.deleted_at IS NULL AND f.state='finished' AND f.started_at >= ? AND f.started_at < ? AND t.project_id IS NOT NULL
       GROUP BY days.day, t.project_id`, JSON.stringify(windows), first.start, last.end), r => r.day);
     const previousLogs = new Map(this.#all(`
       SELECT l.* FROM projects p JOIN project_logs l ON l.project_id=p.id AND l.day=(
@@ -447,7 +460,7 @@ class Workbench {
       args.push(requireId(project, '项目 id'));
     }
     if (task != null) {
-      where.push('task_id = ?');
+      where.push('task_id = ? AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = harvests.task_id AND t.deleted_at IS NULL)');
       args.push(requireId(task, '任务 id'));
     }
     if (starred) where.push('starred = 1');
@@ -636,11 +649,16 @@ class Workbench {
       const todos = JSON.parse(row.todos);
       const todo = todos[index];
       if (!todo) throw missing(`第 ${index + 1} 条待办不存在`);
-      if (todo.taskId && this.#one('SELECT id FROM tasks WHERE id = ?', todo.taskId)) {
+      const target = this.#one('SELECT deleted_at FROM tasks WHERE id = ?', taskId);
+      if (target && target.deleted_at !== null) throw missing(`任务 ${taskId} 不存在`);
+      const linked = todo.taskId === taskId
+        ? target : todo.taskId && this.#one('SELECT deleted_at FROM tasks WHERE id = ?', todo.taskId);
+      if (linked) {
+        if (linked.deleted_at !== null) throw missing('关联任务不存在');
         if (todo.taskId === taskId) return { ok: true, created: false, taskId };
         throw conflict('这条待办已经加入过');
       }
-      if (this.#one('SELECT id FROM tasks WHERE id = ?', taskId)) throw conflict(`任务 ${taskId} 已存在`);
+      if (target) throw conflict(`任务 ${taskId} 已存在`);
       this.#run('INSERT INTO tasks (id, title, course, project_id) VALUES (?, ?, ?, ?)',
         taskId, clipText(todo.text, 120), cleanCourse, row.project_id ?? null);
       todos[index] = { ...todo, taskId };
@@ -651,9 +669,10 @@ class Workbench {
 
   #mapHarvests(rows) {
     const cards = rows.map(row => ({ row, todos: JSON.parse(row.todos) }));
-    const ids = new Set(cards.flatMap(card => card.todos.map(todo => todo.taskId).filter(Boolean)));
+    const ids = new Set(cards.flatMap(({ row, todos }) => [row.task_id, ...todos.map(todo => todo.taskId)]).filter(Boolean));
     const tasks = ids.size ? new Map(this.#all(
-      'SELECT id, completed_at FROM tasks WHERE id IN (SELECT value FROM json_each(?))', JSON.stringify([...ids]),
+      'SELECT id, completed_at FROM tasks WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))',
+      JSON.stringify([...ids]),
     ).map(task => [task.id, task.completed_at])) : new Map();
     return cards.map(({ row, todos }) => ({
       id: row.id, day: row.day, title: row.title, conclusion: row.conclusion,
@@ -661,7 +680,7 @@ class Workbench {
         text, taskId: tasks.has(taskId) ? taskId : null, taskDone: tasks.get(taskId) != null,
       })), tags: JSON.parse(row.tags),
       source: row.source, sourceUrl: row.source_url, projectId: row.project_id ?? null,
-      taskId: row.task_id, starred: Boolean(row.starred),
+      taskId: tasks.has(row.task_id) ? row.task_id : null, starred: Boolean(row.starred),
       review: { count: row.review_count, lastAt: row.last_reviewed_at, nextDay: row.next_review_day },
       images: JSON.parse(row.images),
       createdAt: row.created_at, updatedAt: row.updated_at,
@@ -689,7 +708,7 @@ class Workbench {
     const seen = new Set(out.map((n) => n.taskId));
     const touched = this.#all(
       `SELECT DISTINCT t.id, t.title, t.course, t.project_id, n.body FROM tasks t JOIN task_notes n ON n.task_id = t.id
-        WHERE length(trim(n.body)) > 0 AND (
+        WHERE t.deleted_at IS NULL AND length(trim(n.body)) > 0 AND (
           t.completed_at >= ? AND t.completed_at < ?
           OR EXISTS (SELECT 1 FROM focus_sessions f WHERE f.task_id = t.id AND f.state = 'finished' AND f.started_at >= ? AND f.started_at < ?)
           OR EXISTS (SELECT 1 FROM schedule_blocks b WHERE b.task_id = t.id AND b.starts_at >= ? AND b.starts_at < ?))`,
@@ -715,7 +734,7 @@ class Workbench {
         (SELECT previous.body FROM task_note_days previous WHERE previous.task_id=d.task_id
          AND previous.day < d.day ORDER BY previous.day DESC LIMIT 1) AS previous
       FROM task_note_days d JOIN tasks t ON t.id=d.task_id
-      WHERE d.day BETWEEN ? AND ? ORDER BY d.updated_at`, from, to)
+      WHERE t.deleted_at IS NULL AND d.day BETWEEN ? AND ? ORDER BY d.updated_at`, from, to)
       .map(r => ({ ...r, added: addedLines(r.previous ?? '', r.body) })).filter(r => r.added.trim());
   }
 
@@ -772,10 +791,14 @@ class Workbench {
     return this.#all(`
       WITH events(at, day, completed, sessions, seconds, blocks) AS (
         SELECT value->>'start', value->>'day', 0, 0, 0, 0 FROM json_each(?)
-        UNION ALL SELECT completed_at, NULL, 1, 0, 0, 0 FROM tasks WHERE completed_at >= ? AND completed_at < ?
-        UNION ALL SELECT started_at, NULL, 0, 1, elapsed_seconds, 0 FROM focus_sessions
-          WHERE state='finished' AND started_at >= ? AND started_at < ?
-        UNION ALL SELECT starts_at, NULL, 0, 0, 0, 1 FROM schedule_blocks WHERE starts_at >= ? AND starts_at < ?
+        UNION ALL SELECT completed_at, NULL, 1, 0, 0, 0 FROM tasks
+          WHERE deleted_at IS NULL AND completed_at >= ? AND completed_at < ?
+        UNION ALL SELECT f.started_at, NULL, 0, 1, f.elapsed_seconds, 0
+          FROM focus_sessions f LEFT JOIN tasks t ON t.id = f.task_id
+          WHERE t.deleted_at IS NULL AND f.state='finished' AND f.started_at >= ? AND f.started_at < ?
+        UNION ALL SELECT b.starts_at, NULL, 0, 0, 0, 1
+          FROM schedule_blocks b JOIN tasks t ON t.id = b.task_id
+          WHERE t.deleted_at IS NULL AND b.starts_at >= ? AND b.starts_at < ?
       ), bucketed AS (
         SELECT COALESCE(day, MAX(day) OVER (ORDER BY at RANGE UNBOUNDED PRECEDING)) AS day,
           completed, sessions, seconds, blocks FROM events
@@ -793,7 +816,7 @@ class Workbench {
     return this.#all(
       'SELECT f.*, t.title AS task_title FROM focus_sessions f'
         + ' LEFT JOIN tasks t ON t.id = f.task_id'
-        + " WHERE f.state = 'finished' AND f.started_at >= ? AND f.started_at < ?"
+        + " WHERE t.deleted_at IS NULL AND f.state = 'finished' AND f.started_at >= ? AND f.started_at < ?"
         + ' ORDER BY f.started_at DESC',
       start,
       end,
@@ -803,7 +826,7 @@ class Workbench {
   // ---------------------------------------------------------------- 任务
 
   /** createTask：同 ID 同内容视为成功（可安全重试），同 ID 不同内容报冲突。 */
-  createTask({ id, title, course = '', estimatedSeconds = null, projectId = null }) {
+  createTask({ id, title, course = '', estimatedSeconds = null, projectId = null, categoryId }) {
     requireId(id);
     const cleanTitle = requireText(title, '任务标题', 120);
     const cleanCourse = optionalText(course, '课程', 60);
@@ -815,18 +838,154 @@ class Workbench {
         const same = existing.title === cleanTitle
           && existing.course === cleanCourse
           && existing.estimated_seconds === est
-          && (existing.project_id ?? null) === (projectId ?? null);
+          && (existing.project_id ?? null) === (projectId ?? null)
+          && (categoryId === undefined || existing.category_id === categoryId);
         if (same) return { ok: true, created: false };
         throw conflict(`任务 ${id} 已存在且内容不同`);
       }
       if (projectId != null && !this.#one('SELECT id FROM projects WHERE id = ?', projectId)) {
         throw missing(`项目 ${projectId} 不存在`);
       }
+      if (categoryId != null) this.#category(categoryId);
       this.#run(
-        'INSERT INTO tasks (id, title, course, estimated_seconds, project_id) VALUES (?, ?, ?, ?, ?)',
-        id, cleanTitle, cleanCourse, est, projectId ?? null,
+        'INSERT INTO tasks (id, title, course, estimated_seconds, project_id, category_id) VALUES (?, ?, ?, ?, ?, ?)',
+        id, cleanTitle, cleanCourse, est, projectId ?? null, categoryId ?? null,
       );
       return { ok: true, created: true };
+    });
+  }
+
+  #category(id) {
+    requireId(id, '分类 id');
+    const category = this.#one('SELECT * FROM task_categories WHERE id = ?', id);
+    if (!category) throw notFound('分类不存在');
+    return category;
+  }
+
+  #nextCategoryPosition() {
+    return this.#one('SELECT COALESCE(MAX(position), -1) + 1 AS next FROM task_categories').next;
+  }
+
+  createCategory({ id, name, color }) {
+    requireId(id, '分类 id');
+    name = requireCategoryName(name);
+    color = requireCategoryColor(color);
+    return this.#tx(() => {
+      const existing = this.#one('SELECT name, color FROM task_categories WHERE id = ?', id);
+      if (existing?.name === name && existing.color === color) return { ok: true, created: false };
+      if (existing) throw invalid('分类 id 已存在');
+      if (this.#one('SELECT COUNT(*) AS count FROM task_categories').count >= CATEGORY_LIMIT) throw categoryLimit();
+      this.#run('INSERT INTO task_categories (id, name, color, position) VALUES (?, ?, ?, ?)',
+        id, name, color, this.#nextCategoryPosition());
+      return { ok: true, created: true };
+    });
+  }
+
+  updateCategory({ categoryId, name, color }) {
+    return this.#tx(() => {
+      const current = this.#category(categoryId);
+      const nextName = name === undefined ? current.name : requireCategoryName(name);
+      const nextColor = color === undefined ? current.color : requireCategoryColor(color);
+      if (nextName !== current.name || nextColor !== current.color) {
+        this.#run('UPDATE task_categories SET name = ?, color = ? WHERE id = ?', nextName, nextColor, categoryId);
+      }
+      return { ok: true };
+    });
+  }
+
+  deleteCategory({ categoryId }) {
+    return this.#tx(() => {
+      this.#category(categoryId);
+      this.#run('UPDATE tasks SET sort_order = NULL WHERE category_id = ? AND sort_order IS NOT NULL', categoryId);
+      this.#run('DELETE FROM task_categories WHERE id = ?', categoryId);
+      return { ok: true };
+    });
+  }
+
+  reorderCategories({ ids }) {
+    return this.#tx(() => {
+      const current = this.#all('SELECT id FROM task_categories');
+      const supplied = new Set(Array.isArray(ids) ? ids : []);
+      if (!Array.isArray(ids) || ids.length !== current.length || !current.every(({ id }) => supplied.has(id))) {
+        throw invalid('必须提供全部分类，每个分类只能出现一次');
+      }
+      ids.forEach((id, position) => this.#run(
+        'UPDATE task_categories SET position = ? WHERE id = ? AND position <> ?', position, id, position,
+      ));
+      return { ok: true };
+    });
+  }
+
+  moveTask({ taskId, categoryId, beforeTaskId }) {
+    requireId(taskId, '任务 id');
+    if (categoryId !== null) requireId(categoryId, '分类 id');
+    if (beforeTaskId !== null) requireId(beforeTaskId, '下一项任务 id');
+    return this.#tx(() => {
+      if (!this.#one('SELECT 1 FROM tasks WHERE id = ? AND completed_at IS NULL AND deleted_at IS NULL', taskId)) {
+        throw notFound('待办任务不存在');
+      }
+      if (categoryId !== null) this.#category(categoryId);
+      const siblings = this.#all(
+        'SELECT id, sort_order FROM tasks WHERE category_id IS ? AND completed_at IS NULL AND deleted_at IS NULL'
+          + ' AND id <> ? ORDER BY ' + TASK_SORT,
+        categoryId, taskId,
+      );
+      const index = beforeTaskId === null ? siblings.length : siblings.findIndex(({ id }) => id === beforeTaskId);
+      if (index < 0) {
+        if (!this.#one('SELECT 1 FROM tasks WHERE id = ? AND completed_at IS NULL AND deleted_at IS NULL', beforeTaskId)) {
+          throw notFound('下一项待办任务不存在');
+        }
+        throw invalid('下一项任务必须是目标分类内的另一项待办');
+      }
+      let previous = siblings[index - 1]?.sort_order ?? null;
+      let next = siblings[index]?.sort_order ?? null;
+      // NULL 排在数字后。要插在尚未编号的任务后面，先按当前顺序补齐编号。
+      if ((index > 0 && previous === null) || (previous !== null && next !== null && next - previous < 1e-6)) {
+        siblings.forEach(({ id }, position) => this.#run(
+          'UPDATE tasks SET sort_order = ? WHERE id = ?', (position + 1) * SORT_STEP, id,
+        ));
+        previous = index > 0 ? index * SORT_STEP : null;
+        next = index < siblings.length ? (index + 1) * SORT_STEP : null;
+      }
+      const order = previous === null
+        ? (next === null ? SORT_STEP : next - SORT_STEP)
+        : (next === null ? previous + SORT_STEP : previous + (next - previous) / 2);
+      this.#run('UPDATE tasks SET category_id = ?, sort_order = ? WHERE id = ?', categoryId, order, taskId);
+      return { ok: true };
+    });
+  }
+
+  setCategoryQuadrant({ categoryId, quadrant }) {
+    if (quadrant !== null && ![1, 2, 3, 4].includes(quadrant)) throw invalid('象限必须为 1 到 4 或空');
+    return this.#tx(() => {
+      const category = this.#category(categoryId);
+      if (category.quadrant === quadrant) return { ok: true };
+      if (quadrant !== null) this.#run('UPDATE task_categories SET quadrant = NULL WHERE quadrant = ?', quadrant);
+      this.#run('UPDATE task_categories SET quadrant = ? WHERE id = ?', quadrant, categoryId);
+      return { ok: true };
+    });
+  }
+
+  restoreQuadrants() {
+    return this.#tx(() => {
+      const current = this.#all('SELECT id, quadrant FROM task_categories');
+      const presets = DEFAULT_TASK_CATEGORIES;
+      const absent = presets.filter(({ id }) => !current.some(category => category.id === id));
+      if (current.length + absent.length > CATEGORY_LIMIT) throw categoryLimit();
+      if (!absent.length && presets.every(preset => current.some(
+        category => category.id === preset.id && category.quadrant === preset.quadrant,
+      ))) return { ok: true };
+      let position = this.#nextCategoryPosition();
+      this.#run('UPDATE task_categories SET quadrant = NULL WHERE quadrant IS NOT NULL');
+      for (const { id, name, color, quadrant } of presets) {
+        if (current.some(category => category.id === id)) {
+          this.#run('UPDATE task_categories SET quadrant = ? WHERE id = ?', quadrant, id);
+        } else {
+          this.#run('INSERT INTO task_categories (id, name, color, position, quadrant) VALUES (?, ?, ?, ?, ?)',
+            id, name, color, position++, quadrant);
+        }
+      }
+      return { ok: true };
     });
   }
 
@@ -834,7 +993,7 @@ class Workbench {
   updateTask({ taskId, title, course, estimatedSeconds }) {
     requireId(taskId);
     return this.#tx(() => {
-      const row = this.#one('SELECT * FROM tasks WHERE id = ?', taskId);
+      const row = this.#one('SELECT * FROM tasks WHERE id = ? AND deleted_at IS NULL', taskId);
       if (!row) throw missing(`任务 ${taskId} 不存在`);
       const nextTitle = title === undefined ? row.title : requireText(title, '任务标题', 120);
       const nextCourse = course === undefined ? row.course : optionalText(course, '课程', 60);
@@ -856,12 +1015,32 @@ class Workbench {
     requireId(taskId);
     if (typeof completed !== 'boolean') throw invalid('completed 必须是布尔值');
     return this.#tx(() => {
-      const row = this.#one('SELECT id, completed_at FROM tasks WHERE id = ?', taskId);
+      const row = this.#one('SELECT completed_at FROM tasks WHERE id = ? AND deleted_at IS NULL', taskId);
       if (!row) throw missing(`任务 ${taskId} 不存在`);
       if (completed && row.completed_at == null) {
         this.#run('UPDATE tasks SET completed_at = ? WHERE id = ?', this.now(), taskId);
       } else if (!completed && row.completed_at != null) {
         this.#run('UPDATE tasks SET completed_at = NULL WHERE id = ?', taskId);
+      }
+      return { ok: true };
+    });
+  }
+
+  deleteTask({ taskId }) {
+    return this.#setTaskDeleted(taskId, true);
+  }
+
+  restoreTask({ taskId }) {
+    return this.#setTaskDeleted(taskId, false);
+  }
+
+  #setTaskDeleted(taskId, deleted) {
+    requireId(taskId);
+    return this.#tx(() => {
+      const task = this.#one('SELECT deleted_at FROM tasks WHERE id = ?', taskId);
+      if (!task) throw missing(`任务 ${taskId} 不存在`);
+      if (deleted !== (task.deleted_at !== null)) {
+        this.#run('UPDATE tasks SET deleted_at = ? WHERE id = ?', deleted ? this.now() : null, taskId);
       }
       return { ok: true };
     });
@@ -875,11 +1054,15 @@ class Workbench {
     const startsAt = requireNonNegativeInt(b.startsAt, '开始时间');
     const planned = requirePositiveInt(b.plannedSeconds, '计划时长');
     return this.#tx(() => {
-      if (!this.#one('SELECT id FROM tasks WHERE id = ?', b.taskId)) {
+      if (!this.#one('SELECT 1 FROM tasks WHERE id = ? AND deleted_at IS NULL', b.taskId)) {
         throw missing(`任务 ${b.taskId} 不存在`);
       }
       const existing = this.#one('SELECT * FROM schedule_blocks WHERE id = ?', b.id);
       if (existing) {
+        if (existing.task_id !== b.taskId
+          && !this.#one('SELECT 1 FROM tasks WHERE id = ? AND deleted_at IS NULL', existing.task_id)) {
+          throw missing(`任务 ${existing.task_id} 不存在`);
+        }
         const same = existing.task_id === b.taskId
           && existing.starts_at === startsAt
           && existing.planned_seconds === planned;
@@ -918,6 +1101,8 @@ class Workbench {
     const planned = requirePositiveInt(plannedSeconds, '计划秒数');
     if (taskId != null) requireId(taskId, '任务 id');
     return this.#tx(() => {
+      const task = taskId == null ? null : this.#one('SELECT deleted_at FROM tasks WHERE id = ?', taskId);
+      if (task && task.deleted_at !== null) throw missing(`任务 ${taskId} 不存在`);
       const existing = this.#one('SELECT task_id, planned_seconds FROM focus_sessions WHERE id = ?', id);
       if (existing) {
         if (existing.task_id === taskId && existing.planned_seconds === planned) return { ok: true };
@@ -928,9 +1113,7 @@ class Workbench {
         "SELECT id FROM focus_sessions WHERE state IN ('running','paused') LIMIT 1",
       );
       if (open) throw conflict(`已有进行中的专注 ${open.id}，先结束它`);
-      if (taskId != null && !this.#one('SELECT id FROM tasks WHERE id = ?', taskId)) {
-        throw missing(`任务 ${taskId} 不存在`);
-      }
+      if (taskId != null && !task) throw missing(`任务 ${taskId} 不存在`);
       const now = this.now();
       this.#run(
         'INSERT INTO focus_sessions (id, task_id, state, planned_seconds, elapsed_seconds, started_at, state_changed_at)'
@@ -1094,16 +1277,17 @@ class Workbench {
     const { start, end } = dayRange(day, timeZone);
     const focus = this.#one(
       "SELECT COUNT(*) AS sessions, COALESCE(SUM(elapsed_seconds),0) AS seconds"
-        + " FROM focus_sessions WHERE state = 'finished' AND started_at >= ? AND started_at < ?",
+        + ' FROM focus_sessions f LEFT JOIN tasks t ON t.id = f.task_id'
+        + " WHERE t.deleted_at IS NULL AND f.state = 'finished' AND f.started_at >= ? AND f.started_at < ?",
       start, end,
     );
     const done = this.#one(
-      'SELECT COUNT(*) AS n FROM tasks WHERE completed_at >= ? AND completed_at < ?', start, end,
+      'SELECT COUNT(*) AS n FROM tasks WHERE deleted_at IS NULL AND completed_at >= ? AND completed_at < ?', start, end,
     );
     const byTask = this.#all(
       "SELECT COALESCE(t.title, '自由专注') AS title, COUNT(*) AS sessions, SUM(f.elapsed_seconds) AS seconds"
         + ' FROM focus_sessions f LEFT JOIN tasks t ON t.id = f.task_id'
-        + " WHERE f.state = 'finished' AND f.started_at >= ? AND f.started_at < ?"
+        + " WHERE t.deleted_at IS NULL AND f.state = 'finished' AND f.started_at >= ? AND f.started_at < ?"
         + ' GROUP BY COALESCE(t.title, \'自由专注\') ORDER BY seconds DESC',
       start, end,
     ).map((r) => ({ title: r.title, sessions: Number(r.sessions), seconds: Number(r.seconds) }));
@@ -1137,7 +1321,7 @@ class Workbench {
       `SELECT ${courseExpr} AS course, COUNT(*) AS sessions,`
         + ' COALESCE(SUM(f.elapsed_seconds),0) AS seconds, COUNT(DISTINCT f.task_id) AS tasks'
         + ' FROM focus_sessions f LEFT JOIN tasks t ON t.id = f.task_id'
-        + " WHERE f.state = 'finished' AND f.started_at >= ? AND f.started_at < ?"
+        + " WHERE t.deleted_at IS NULL AND f.state = 'finished' AND f.started_at >= ? AND f.started_at < ?"
         + ` GROUP BY ${courseExpr} ORDER BY seconds DESC`,
       start, end,
     ).map((r) => ({
@@ -1151,7 +1335,7 @@ class Workbench {
       `SELECT COALESCE(t.title, '自由专注') AS title, ${courseExpr} AS course,`
         + ' COUNT(*) AS sessions, COALESCE(SUM(f.elapsed_seconds),0) AS seconds'
         + ' FROM focus_sessions f LEFT JOIN tasks t ON t.id = f.task_id'
-        + " WHERE f.state = 'finished' AND f.started_at >= ? AND f.started_at < ?"
+        + " WHERE t.deleted_at IS NULL AND f.state = 'finished' AND f.started_at >= ? AND f.started_at < ?"
         + ` GROUP BY COALESCE(t.title, '自由专注'), ${courseExpr}`
         + ' ORDER BY seconds DESC LIMIT 10',
       start, end,
@@ -1165,8 +1349,8 @@ class Workbench {
     // 按本地日期归集，避免 UTC 跨日错位
     const dayMap = new Map();
     for (const row of this.#all(
-      'SELECT started_at, elapsed_seconds FROM focus_sessions'
-        + " WHERE state = 'finished' AND started_at >= ? AND started_at < ?",
+      'SELECT f.started_at, f.elapsed_seconds FROM focus_sessions f LEFT JOIN tasks t ON t.id = f.task_id'
+        + " WHERE t.deleted_at IS NULL AND f.state = 'finished' AND f.started_at >= ? AND f.started_at < ?",
       start, end,
     )) {
       const key = localDateOf(Number(row.started_at), timeZone);
@@ -1215,18 +1399,18 @@ class Workbench {
   /** 今日该推荐哪一项：先用户选中，其次最早安排的待办。 */
   recommend(day, preferredTaskId = null, timeZone = this.timeZone) {
     if (preferredTaskId) {
-      const t = this.#one('SELECT * FROM tasks WHERE id = ? AND completed_at IS NULL', preferredTaskId);
+      const t = this.#one('SELECT * FROM tasks WHERE id = ? AND deleted_at IS NULL AND completed_at IS NULL', preferredTaskId);
       if (t) return mapTask(t);
     }
     const { start, end } = dayRange(day, timeZone);
     const scheduled = this.#one(
       'SELECT t.* FROM schedule_blocks b JOIN tasks t ON t.id = b.task_id'
-        + ' WHERE t.completed_at IS NULL AND b.starts_at >= ? AND b.starts_at < ?'
+        + ' WHERE t.deleted_at IS NULL AND t.completed_at IS NULL AND b.starts_at >= ? AND b.starts_at < ?'
         + ' ORDER BY b.starts_at LIMIT 1',
       start, end,
     );
     if (scheduled) return mapTask(scheduled);
-    const any = this.#one('SELECT * FROM tasks WHERE completed_at IS NULL ORDER BY created_at, id LIMIT 1');
+    const any = this.#one('SELECT * FROM tasks WHERE deleted_at IS NULL AND completed_at IS NULL ORDER BY created_at, id LIMIT 1');
     return any ? mapTask(any) : null;
   }
 }
@@ -1241,6 +1425,8 @@ function mapTask(row) {
     estimatedSeconds: row.estimated_seconds ?? null,
     completedAt: row.completed_at ?? null,
     projectId: row.project_id ?? null,
+    categoryId: row.category_id ?? null,
+    sortOrder: row.sort_order ?? null,
   };
 }
 
@@ -1290,6 +1476,17 @@ function mapFocus(row) {
     stateChangedAt: Number(row.state_changed_at),
     revision: Number(row.revision),
   };
+}
+
+function requireCategoryName(value) {
+  const name = typeof value === 'string' ? value.trim() : '';
+  if (!name || [...name].length > 12 || name.includes('\0')) throw invalid('分类名称须为 1 到 12 个字');
+  return name;
+}
+
+function requireCategoryColor(value) {
+  if (typeof value !== 'string' || !/^c[1-6]$/.test(value)) throw invalid('分类颜色不合法');
+  return value;
 }
 
 function requireId(value, label = 'id') {

@@ -174,7 +174,7 @@ test('v3 旧库自动迁移到 v5：先备份，旧数据不丢，收获表可�
     raw.exec("INSERT INTO tasks (id, title) VALUES ('t', '旧任务')");
     raw.close();
     const wb = openDatabase(file, { timeZone: TZ });
-    assert.equal(wb.db.prepare('PRAGMA user_version').get().user_version, 5);
+    assert.equal(wb.db.prepare('PRAGMA user_version').get().user_version, 7);
     wb.createHarvest({ id: 'h', title: '迁移后', points: ['可用'] });
     assert.equal(wb.readHarvests().total, 1);
     assert.equal(wb.db.prepare("SELECT title FROM tasks WHERE id = 't'").get().title, '旧任务');

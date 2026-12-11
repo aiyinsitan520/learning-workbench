@@ -26,13 +26,13 @@ export function factsHash(facts) {
  * @param {import('./db.js').Workbench} wb
  */
 export function dayDigest(wb, day, timeZone = wb.timeZone) {
-  const { count } = wb.db.prepare('SELECT COUNT(*) AS count FROM tasks WHERE completed_at IS NULL').get();
+  const { count } = wb.db.prepare('SELECT COUNT(*) AS count FROM tasks WHERE deleted_at IS NULL AND completed_at IS NULL').get();
   return digestDays(wb, [day], timeZone, count)[0];
 }
 
 function readPending(wb) {
   return wb.db.prepare(`SELECT id, title, course, project_id AS projectId FROM tasks
-    WHERE completed_at IS NULL ORDER BY created_at, id`).all();
+    WHERE deleted_at IS NULL AND completed_at IS NULL ORDER BY created_at, id`).all();
 }
 
 // SQL 保持原有排序。按本地午夜的实际 UTC 边界分桶，兼容 23/25 小时的日期。
@@ -53,15 +53,15 @@ function digestDays(wb, dates, timeZone, pendingCount) {
   const start = windows[0].start, end = windows.at(-1).end;
   const read = (sql, stamp) => rowsByDay(wb.db.prepare(sql).all(start, end), windows, stamp);
   const completed = read(`SELECT id,title,course,project_id AS projectId,completed_at FROM tasks
-    WHERE completed_at >= ? AND completed_at < ? ORDER BY completed_at DESC,id`, 'completed_at');
+    WHERE deleted_at IS NULL AND completed_at >= ? AND completed_at < ? ORDER BY completed_at DESC,id`, 'completed_at');
   const created = read(`SELECT id,title,course,project_id AS projectId,created_at FROM tasks
-    WHERE created_at >= ? AND created_at < ? ORDER BY created_at,id`, 'created_at');
+    WHERE deleted_at IS NULL AND created_at >= ? AND created_at < ? ORDER BY created_at,id`, 'created_at');
   const log = read(`SELECT f.task_id AS taskId,t.title AS taskTitle,f.elapsed_seconds AS elapsedSeconds,f.started_at AS startedAt
-    FROM focus_sessions f LEFT JOIN tasks t ON t.id=f.task_id WHERE f.state='finished'
+    FROM focus_sessions f LEFT JOIN tasks t ON t.id=f.task_id WHERE t.deleted_at IS NULL AND f.state='finished'
     AND f.started_at >= ? AND f.started_at < ? ORDER BY f.started_at DESC`, 'startedAt');
   const scheduled = read(`SELECT b.id,b.task_id AS taskId,b.starts_at AS startsAt,b.planned_seconds AS plannedSeconds,
     t.title,t.course,t.project_id AS projectId,t.completed_at AS completedAt FROM schedule_blocks b JOIN tasks t ON t.id=b.task_id
-    WHERE b.starts_at >= ? AND b.starts_at < ? ORDER BY b.starts_at,b.id`, 'startsAt');
+    WHERE t.deleted_at IS NULL AND b.starts_at >= ? AND b.starts_at < ? ORDER BY b.starts_at,b.id`, 'startsAt');
   const projects = wb.readProjectDays(windows);
   const formatter = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
   const clock = seconds => formatter.format(seconds * 1000);
@@ -161,7 +161,7 @@ function harvestsInRange(wb, from, to) {
  */
 export function reviewMaterial(wb, day, timeZone = wb.timeZone) {
   const pending = wb.db.prepare(`SELECT title, COUNT(*) OVER () AS total FROM tasks
-    WHERE completed_at IS NULL ORDER BY created_at, id LIMIT 15`).all();
+    WHERE deleted_at IS NULL AND completed_at IS NULL ORDER BY created_at, id LIMIT 15`).all();
   const [digest] = digestDays(wb, [day], timeZone, pending[0]?.total ?? 0);
   const notes = wb.readNoteChanges(day, timeZone);
   const windows = Array.from({ length: 6 }, (_, i) => {
@@ -170,9 +170,11 @@ export function reviewMaterial(wb, day, timeZone = wb.timeZone) {
   });
   const first = windows[0], last = windows.at(-1);
   const completed = rowsByDay(wb.db.prepare(`SELECT title, completed_at FROM tasks
-    WHERE completed_at >= ? AND completed_at < ? ORDER BY completed_at DESC,id`).all(first.start, last.end), windows, 'completed_at');
-  const focus = rowsByDay(wb.db.prepare(`SELECT started_at, elapsed_seconds FROM focus_sessions
-    WHERE state='finished' AND started_at >= ? AND started_at < ?`).all(first.start, last.end), windows, 'started_at');
+    WHERE deleted_at IS NULL AND completed_at >= ? AND completed_at < ? ORDER BY completed_at DESC,id`).all(first.start, last.end), windows, 'completed_at');
+  const focus = rowsByDay(wb.db.prepare(`SELECT f.started_at, f.elapsed_seconds
+    FROM focus_sessions f LEFT JOIN tasks t ON t.id = f.task_id
+    WHERE t.deleted_at IS NULL AND f.state='finished' AND f.started_at >= ? AND f.started_at < ?`)
+    .all(first.start, last.end), windows, 'started_at');
   const edits = Map.groupBy(wb.readEditedNotes(first.day, last.day), row => row.day);
   const reviews = new Map(wb.db.prepare('SELECT day,text FROM daily_reviews WHERE day BETWEEN ? AND ?')
     .all(first.day, last.day).map(row => [row.day, row.text]));
@@ -274,7 +276,7 @@ export function contextSnapshot(wb, { endDay, days = 14, includeNotes = false } 
   if (includeNotes) {
     snapshot.taskNotes = wb.db.prepare(
       'SELECT n.task_id AS taskId, t.title, n.body FROM task_notes n JOIN tasks t ON t.id = n.task_id'
-        + " WHERE length(trim(n.body)) > 0 ORDER BY t.created_at",
+        + " WHERE t.deleted_at IS NULL AND length(trim(n.body)) > 0 ORDER BY t.created_at",
     ).all();
   }
   return snapshot;

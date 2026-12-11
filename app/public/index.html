@@ -13,6 +13,7 @@ if (s !== 'mint') document.documentElement.dataset.skin = s;</script>
 <link rel="stylesheet" href="/skins.css">
 <link rel="stylesheet" href="/app.css">
 <link rel="stylesheet" href="/planner.css">
+<link rel="stylesheet" href="/matrix.css">
 <link rel="stylesheet" href="/board.css">
 <link rel="stylesheet" href="/projects.css">
 <link rel="stylesheet" href="/ai.css">
@@ -60,6 +61,7 @@ if (s !== 'mint') document.documentElement.dataset.skin = s;</script>
     <div class="railTools">
       <button id="collapse" class="iconbtn" aria-label="折叠任务侧栏" title="折叠任务侧栏" aria-expanded="true"><span data-icon="sidebar"></span></button>
       <div class="section-head pending-heading"><h2>未完成任务</h2><b class="count" id="count">0</b></div>
+      <button type="button" class="iconbtn ghost" id="categoryGear" data-manage-categories title="管理分类" aria-label="管理分类"><span data-icon="gear"></span></button>
       <button id="quickAdd" class="iconbtn" title="新建任务" aria-label="新建任务"><span data-icon="plus"></span></button>
     </div>
     <div class="railList" id="railList" aria-label="任务快捷入口"></div>

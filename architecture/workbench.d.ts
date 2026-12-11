@@ -1,5 +1,5 @@
 /** Application boundary for the desktop adapter. Times are Unix seconds. */
-export type Page = "home" | "calendar" | "focus" | "activity" | "review" | "ai" | "harvest";
+export type Page = "home" | "calendar" | "focus" | "activity" | "review" | "ai" | "harvest" | "matrix";
 export type StudyDay = string; // Workbench-time-zone YYYY-MM-DD (Asia/Shanghai by default).
 export interface Task {
   id: string;
@@ -8,6 +8,16 @@ export interface Task {
   estimatedSeconds: number | null;
   completedAt: number | null;
   projectId: string | null; // v2
+  categoryId: string | null;
+  sortOrder: number | null;
+}
+export type CategoryColor = "c1" | "c2" | "c3" | "c4" | "c5" | "c6";
+export interface TaskCategory {
+  id: string;
+  name: string;
+  color: CategoryColor;
+  position: number;
+  quadrant: 1 | 2 | 3 | 4 | null;
 }
 export interface ScheduleBlock {
   id: string;
@@ -74,6 +84,7 @@ export interface WorkbenchView {
   timeZone: string;
   range: { start: number; end: number };
   pending: readonly Task[];
+  categories: readonly TaskCategory[];
   completedOnDay: readonly Task[];
   scheduled: readonly (ScheduleBlock & { task: Task })[];
   note: DayNote | null;
@@ -98,9 +109,18 @@ export interface PlanNow {
 
 /** Caller supplies stable creation IDs so an interrupted request can be retried. POST /api/command */
 export type Command =
-  | { type: "createTask"; id: string; title: string; course: string; estimatedSeconds: number | null; projectId?: string | null }
+  | { type: "createTask"; id: string; title: string; course: string; estimatedSeconds: number | null; projectId?: string | null; categoryId?: string | null }
+  | { type: "createCategory"; id: string; name: string; color: CategoryColor }
+  | { type: "updateCategory"; categoryId: string; name?: string; color?: CategoryColor }
+  | { type: "deleteCategory"; categoryId: string }
+  | { type: "reorderCategories"; ids: string[] }
+  | { type: "moveTask"; taskId: string; categoryId: string | null; beforeTaskId: string | null }
+  | { type: "setCategoryQuadrant"; categoryId: string; quadrant: TaskCategory["quadrant"] }
+  | { type: "restoreQuadrants" }
   | { type: "updateTask"; taskId: string; title?: string; course?: string; estimatedSeconds?: number | null }
   | { type: "setTaskCompleted"; taskId: string; completed: boolean }
+  | { type: "deleteTask"; taskId: string }
+  | { type: "restoreTask"; taskId: string }
   | { type: "saveSchedule"; block: ScheduleBlock }
   | { type: "removeSchedule"; blockId: string }
   | { type: "startFocus"; id: string; taskId: string | null; plannedSeconds: number }
@@ -126,7 +146,7 @@ export type Command =
   | { type: "promoteHarvestTodo"; harvestId: string; index: number; taskId: string; course?: "" | "日计划" };
 export type CommandResult =
   | { ok: true }
-  | { ok: false; reason: "invalid" | "missing" | "conflict" | "storage" | "restart-required" };
+  | { ok: false; reason: "invalid" | "missing" | "conflict" | "storage" | "restart-required" | "not_found" | "category_limit" };
 export interface Workbench {
   readDay(day: StudyDay, timeZone: string): Promise<WorkbenchView>;
   readTaskNote(taskId: string): Promise<TaskNote>;

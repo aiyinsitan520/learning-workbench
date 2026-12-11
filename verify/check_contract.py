@@ -345,6 +345,39 @@ def check_no_secret():
     return "未发现明文密钥"
 
 
+def check_task_categories():
+    """从 v6 fixture 执行 v7 迁移并校验新字段、种子、外键和命令分派。"""
+    commands = {
+        "createCategory", "updateCategory", "deleteCategory", "reorderCategories",
+        "moveTask", "setCategoryQuadrant", "restoreQuadrants",
+    }
+    server = (APP / "server.js").read_text(encoding="utf-8")
+    contract = (ARCH / "workbench.d.ts").read_text(encoding="utf-8")
+    for command in sorted(commands):
+        if f"case '{command}':" not in server or f'type: "{command}"' not in contract:
+            raise Failure(f"缺少命令分派或类型：{command}")
+    with sqlite3.connect(":memory:") as conn:
+        conn.executescript((ARCH / "schema.sql").read_text(encoding="utf-8"))
+        conn.executescript((ARCH / "task_notes.sql").read_text(encoding="utf-8"))
+        for path in sorted((ARCH / "migrations").glob("00[2-6]_*.sql")):
+            conn.executescript(path.read_text(encoding="utf-8"))
+        conn.execute("INSERT INTO tasks (id, title) VALUES ('old', '旧待办')")
+        migration = ARCH / "migrations" / "007_task_categories.sql"
+        conn.executescript(migration.read_text(encoding="utf-8"))
+        if conn.execute("PRAGMA user_version").fetchone() != (7,):
+            raise Failure("迁移结束后版本应为 7")
+        if conn.execute("SELECT category_id, sort_order FROM tasks").fetchone() != (None, None):
+            raise Failure("旧任务应保持未分类、未指定顺序")
+        rows = conn.execute("SELECT id, name, color, position, quadrant FROM task_categories ORDER BY position").fetchall()
+        names = ["重要且紧急", "重要不紧急", "紧急不重要", "不重要不紧急"]
+        if rows != [(f"q{i}", name, f"c{i}", i - 1, i) for i, name in enumerate(names, 1)]:
+            raise Failure("默认四象限数据与契约不符")
+        if not any(row[2:5] == ("task_categories", "category_id", "id") and row[6] == "SET NULL"
+                   for row in conn.execute("PRAGMA foreign_key_list(tasks)")):
+            raise Failure("分类外键未按 ON DELETE SET NULL 建立")
+    return "v7 迁移、种子、外键和 7 个命令已检查"
+
+
 CHECKS = (
     ("schema.files", check_schema_files),
     ("schema.tables", check_tables_and_columns),
@@ -354,6 +387,7 @@ CHECKS = (
     ("api.routes", check_routes),
     ("api.commands", check_commands),
     ("db.methods", check_db_methods),
+    ("schema.task_categories", check_task_categories),
     ("ui.assets", check_assets),
     ("ui.module_wiring", check_module_wiring),
     ("security.no_secret", check_no_secret),

@@ -299,6 +299,23 @@ async function main() {
     return '非法输入返回 400';
   });
 
+  await check('categories.move_and_delete', async () => {
+    const make = await post({ type: 'createCategory', id: 'verify-category', name: '课程', color: 'c6' });
+    eq(make.status, 200, '创建分类');
+    const create = await post({ type: 'createTask', id: 'verify-category-task', title: '分类待办', categoryId: 'q1' });
+    eq(create.status, 200, '在分类中创建待办');
+    const move = await post({ type: 'moveTask', taskId: 'verify-category-task', categoryId: 'verify-category', beforeTaskId: null });
+    eq(move.status, 200, '移动待办');
+    const before = (await api('/api/view')).json.view.pending.find(item => item.id === 'verify-category-task');
+    eq(before.categoryId, 'verify-category', '移动后分类');
+    eq(before.sortOrder, 1024, '空组第一个排序值');
+    const remove = await post({ type: 'deleteCategory', categoryId: 'verify-category' });
+    eq(remove.status, 200, '删除分类');
+    const after = (await api('/api/view')).json.view.pending.find(item => item.id === 'verify-category-task');
+    eq(after.categoryId, null, '分类删除后待办回到未分类');
+    return '分类命令、持久排序和外键清理';
+  });
+
   await new Promise((r) => app.server.close(r));
   app = null;
   rmSync(dir, { recursive: true, force: true });

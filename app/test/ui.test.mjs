@@ -42,13 +42,13 @@ test('日计划：06:00 到 00:00 共 18 个小时', async () => {
   assert.equal(await page.evaluate('return document.querySelector("#plannerGrid").scrollTop;'), 0);
 });
 
-test('首屏渲染：三栏、五个页面入口、空态', async () => {
+test('首屏渲染：三栏、七个页面入口、空态', async () => {
   await page.click('[data-sidebar-view="tasks"]');
   assert.equal(await page.text('#contextPage'), '今日工作台');
-  assert.equal(await page.count('header #tools .tool'), 6, '五个原页面 + 收获');
+  assert.equal(await page.count('header #tools .tool'), 7, '五个原页面 + 收获和四象限');
   assert.equal(await page.count('.right .tool'), 0, '页面入口已移到顶栏');
   assert.equal(await page.count('#pending .task'), 0);
-  assert.equal((await page.text('#pending')).trim(), '');
+  assert.equal(await page.count('#pending .category-group .category-empty'), 5, '四个预置组和未分类都有空投放区');
   assert.equal(await page.text('#count'), '0');
   assert.equal(await page.text('#percent'), '0%');
   await page.screenshot(shot('01-空态.png'), { fullPage: true });
@@ -156,6 +156,17 @@ test('旧的学习笔记与学习流程入口已撤下，旧链接回到任务�
 test('日历页：整月渲染、切月、点选日期', async () => {
   await page.click('[data-page="calendar"]');
   await page.waitFor('document.querySelector("#main .cal")');
+  const monthIndex = (value) => Number(value.slice(0, 4)) * 12 + Number(value.slice(5, 7)) - 1;
+  const november = monthIndex('2026-11');
+  async function goToNovember() {
+    const current = monthIndex(await page.evaluate('return __wbState.month;'));
+    const next = november > current ? 1 : -1;
+    for (let step = 0; step < Math.abs(november - current); step++) {
+      await page.click(`[data-month="${next}"]`);
+    }
+    await page.waitFor('/2026 年 11 月/.test(document.querySelector("#main .sheet h2").textContent)');
+  }
+  await goToNovember();
   assert.equal(await page.count('#main .calday'), 30, '2026 年 11 月应有 30 天');
   assert.match(await page.text('#main .sheet h2'), /2026 年 11 月/);
   await page.screenshot(shot('08-日历.png'), { fullPage: true });
@@ -165,6 +176,8 @@ test('日历页：整月渲染、切月、点选日期', async () => {
   assert.equal(await page.count('#main .calday'), 31, '12 月应有 31 天');
 
   await page.click('[data-month="0"]');
+  await page.waitFor('__wbState.month === __wbState.todayDay.slice(0, 7)');
+  await goToNovember();
   await page.waitFor('/2026 年 11 月/.test(document.querySelector("#main .sheet h2").textContent)');
 });
 
@@ -286,7 +299,7 @@ test('顶栏分组工具条：五页切换，选中底板跟随，右栏概况�
   await page.click('#tools [data-page="home"]');
   await page.waitFor('document.querySelector("#taskEditor")');
   assert.deepEqual(await page.evaluate('return [...document.querySelectorAll("header #tools .tool")].map(b => b.textContent.trim());'),
-    ['今日', '日历', '专注', '统计', '维护', '收获']);
+    ['今日', '日历', '专注', '统计', '维护', '收获', '四象限']);
   const pillOn = (key) => `(() => {
     const pill = document.querySelector('#tools .toolbar-pill').getBoundingClientRect();
     const btn = document.querySelector('#tools [data-page="${key}"]').getBoundingClientRect();

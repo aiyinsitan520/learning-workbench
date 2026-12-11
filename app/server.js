@@ -6,7 +6,7 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openDatabase, WorkbenchError, SCHEMA_PATH } from './lib/db.js';
+import { openDatabase, WorkbenchError, SCHEMA_PATH, DEFAULT_TASK_CATEGORIES } from './lib/db.js';
 import { isValidDate, localDateOf, nowSeconds } from './lib/time.js';
 import { dayDigest, yesterdayOf, contextSnapshot, reviewMaterial, reviewHash } from './lib/digest.js';
 import { contextMarkdown } from './lib/context-md.js';
@@ -46,7 +46,7 @@ const RESTART_MESSAGE = '数据已搬到新位置，请重启工作台后再保�
 const STORAGE_POSTS = new Set(['/api/storage/backup', '/api/storage/reveal', '/api/storage/pick-folder',
   '/api/storage/relocate', '/api/restart', '/api/update', '/api/obsidian/config', '/api/obsidian/export']);
 // 顺序即导入顺序：被引用的表在前。AI 密钥不在库里（app/data/ai-providers.json），不会被导出。
-const BACKUP_TABLES = ['projects', 'tasks', 'schedule_blocks', 'focus_sessions', 'day_notes', 'note_blocks',
+const BACKUP_TABLES = ['projects', 'task_categories', 'tasks', 'schedule_blocks', 'focus_sessions', 'day_notes', 'note_blocks',
   'task_notes', 'task_note_days', 'project_logs', 'daily_reviews', 'harvests'];
 
 export function createWorkbenchServer({ dbPath, timeZone = 'Asia/Shanghai', root = HERE, aiConfigPath, fetchImpl,
@@ -410,8 +410,18 @@ async function handleApi(wb, req, res, url, publicDir, ai, island, updater,
         let inserted = 0;
         wb.db.exec('BEGIN IMMEDIATE');
         try {
-          if (BACKUP_TABLES.some(t => wb.db.prepare(`SELECT 1 FROM ${t} LIMIT 1`).get())) {
+          const categories = wb.db.prepare('SELECT id, name, color, position, quadrant FROM task_categories ORDER BY position, id').all();
+          const seedOnly = categories.length === DEFAULT_TASK_CATEGORIES.length && categories.every((row, index) => {
+            const seed = DEFAULT_TASK_CATEGORIES[index];
+            return Object.keys(seed).every(key => row[key] === seed[key]);
+          });
+          if ((categories.length && !seedOnly)
+            || BACKUP_TABLES.some(t => t !== 'task_categories' && wb.db.prepare(`SELECT 1 FROM ${t} LIMIT 1`).get())) {
             throw new WorkbenchError('conflict', '当前库里已有数据，导入只支持空库');
+          }
+          if (Object.hasOwn(payload.tables, 'task_categories')) {
+            if (payload.tables.task_categories.length > 8) throw new WorkbenchError('category_limit', '备份包含超过 8 个分类');
+            wb.db.exec('DELETE FROM task_categories');
           }
           for (const table of BACKUP_TABLES) {
             const rows = payload.tables[table];
@@ -431,7 +441,7 @@ async function handleApi(wb, req, res, url, publicDir, ai, island, updater,
           wb.db.exec('ROLLBACK');
           throw err;
         }
-        if (inserted) live.committed();
+        if (inserted || Object.hasOwn(payload.tables, 'task_categories')) live.committed();
         sendJson(res, 200, { ok: true, inserted });
         return;
       }
@@ -509,7 +519,7 @@ async function handleApi(wb, req, res, url, publicDir, ai, island, updater,
       return;
     }
     if (err instanceof WorkbenchError) {
-      const status = { missing: 404, conflict: 409, 'restart-required': 409, invalid: 400, 'import-too-large': 413 }[err.reason] ?? 500;
+      const status = { missing: 404, not_found: 404, category_limit: 409, conflict: 409, 'restart-required': 409, invalid: 400, 'import-too-large': 413 }[err.reason] ?? 500;
       sendJson(res, status, { ok: false, reason: err.reason, message: err.message });
       return;
     }
@@ -528,7 +538,16 @@ export function execute(wb, command) {
         course: command.course ?? '',
         estimatedSeconds: command.estimatedSeconds ?? null,
         projectId: command.projectId ?? null,
+        categoryId: command.categoryId,
       });
+    case 'createCategory':
+    case 'updateCategory':
+    case 'deleteCategory':
+    case 'reorderCategories':
+    case 'moveTask':
+    case 'setCategoryQuadrant':
+    case 'restoreQuadrants':
+      return wb[type](command);
     case 'updateTask':
       return wb.updateTask({
         taskId: command.taskId,
@@ -539,6 +558,10 @@ export function execute(wb, command) {
       });
     case 'setTaskCompleted':
       return wb.setTaskCompleted({ taskId: command.taskId, completed: command.completed });
+    case 'deleteTask':
+      return wb.deleteTask({ taskId: command.taskId });
+    case 'restoreTask':
+      return wb.restoreTask({ taskId: command.taskId });
     case 'saveSchedule':
       return wb.saveSchedule({ block: command.block });
     case 'removeSchedule':

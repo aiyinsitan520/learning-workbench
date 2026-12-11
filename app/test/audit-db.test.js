@@ -191,7 +191,17 @@ test('M8 calendar keeps the skipped civil day in Pacific/Apia', t => {
 // SHA-256 of the complete JSON returned by e43a3ae for this deterministic fixture.
 // Comparing all serialized fields also catches ordering changes at equal timestamps.
 const cases = [
-  ['M7 view',20,wb => wb.readDay(day),'72f05945c90ded65b9473376e16666a2fe470a50db4855b92525e573dea5cf44'],
+  // v7 的新增字段由 categories.test.js 检查；此处保留旧版 JSON 的完整指纹。
+  ['M7 view',20,wb => {
+    const { categories, ...view } = wb.readDay(day);
+    const legacyTask = ({ categoryId, sortOrder, ...task }) => task;
+    return {
+      ...view,
+      pending: view.pending.map(legacyTask),
+      completedOnDay: view.completedOnDay.map(legacyTask),
+      scheduled: view.scheduled.map(block => ({ ...block, task: legacyTask(block.task) })),
+    };
+  },'72f05945c90ded65b9473376e16666a2fe470a50db4855b92525e573dea5cf44'],
   ['M7 harvest',10,wb => wb.readHarvests({ limit:200 }),'e8a323244827bb51a1cb8667a79fe4802336228c89b0493743167fce3529bbbd'],
   ['M7 review',50,wb => reviewMaterial(wb,day),'76d0b7358df88058216794862bf9a39684c892360b8fd95f0ddcde577bf76238'],
   ['M7 context',100,wb => contextSnapshot(wb,{ endDay:day,days:14,includeNotes:true }),'513a86de0328e0e637d538678b7f10278bce514ee4aa682ad86c86546ca32213'],
